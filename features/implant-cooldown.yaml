@@ -1,0 +1,188 @@
+feature: implant-cooldown
+model: gemma4
+
+config_params:
+  # VERIFY: namespace and parameter names exactly as the configuration service uses them
+  Host: [region]
+  MROC: [ImplantCumulativeScanTimeLimit, ImplantWaitTime, ImplantMaxSeriesTime]
+
+# VERIFY: implant and exam must match their folder names under /var/log/gehc
+services:
+  implant: BACKEND
+  sar: BACKEND
+  exam: BACKEND
+  patient: BACKEND
+  execution-control: BACKEND
+
+# VERIFY: "getPatient" must not also match lines this feature needs
+exclude: ["No resource found to be deleted", "getPatient"]
+
+keywords:
+  # VERIFY: add the real method names for implant and exam once you see their logs
+  implant: [WARN, ERROR, getSarParameters, implantMode]
+  exam: [WARN, ERROR, startExam, endExam, examParameters]
+  patient: [WARN, ERROR, readAndCheckFileValidity, EM_TPS_RTP_INVALID_FILE, checksum,
+            getScanTimingData, PatientNotFoundException, storeExamScanTimingData, patientScanTime]
+  execution-control: [WARN, ERROR, ExecutionTimer.init, isTimerInitializationPending,
+            initializeTimers, getScanTiming, startTimerExecutor, stateChanged,
+            handleScanningStateEvent, PRESCANNING, startCoolDownPhase, startTimerThread,
+            COOLING_STARTED, COOLINGDONE, cancelCountDown, COOLING_ABORT_REQUESTED,
+            isActiveScanTimeLimitReached, PARTIALLYDONE, ABORTED, EXECUTIONDONE,
+            stopScanTimer, storeScanTiming]
+  # VERIFY: exact method name for "is implant mode supported" as it appears in sar.log
+  sar: [WARN, ERROR, Exception, getSarParameters, isImplantModeSupported, MROC, Host.cfg,
+        LOW_SAR_SERIES_TIME, IMPLANT_CUMULATIVE_SCAN_TIME_LIMIT, IMPLANT_MAX_SERIES_TIME,
+        getCoolingTime, CoolingParameter, coolingTime, ImplantWaitTime, ImplantPrescanTime]
+
+flow: |
+  1. Add New Patient: SAR getSarParameters is called. SAR reads MROC.cfg and Host.cfg and sets each parameter's applicability from the region.
+  2. Implant mode is enabled only if SAR returns a valid response.
+  3. Patient startup validates the timing files.
+  4. Start Exam: execution-control attach(examUuid) calls ExecutionTimer.init() and sets isTimerInitializationPending.
+  5. Save on the first scanning task: create() calls initializeTimers(); previous timing comes from Patient getScanTiming.
+  6. SAR validates the task load against the implant limits.
+  7. Scan: state goes PRESCANNING then SCANNING. Active time grows while scanning, idle time grows otherwise.
+  8. Before each scan: startCoolDownPhase() asks SAR for the cooling time.
+  9. Cooling time above 0: startTimerThread(), COOLING_STARTED, countdown, then COOLINGDONE or COOLING_ABORT_REQUESTED. Cooling time 0: no cooldown, the scan goes ahead.
+  10. End Exam: release(examUuid) calls stopScanTimer(); Patient storeExamScanTimingData saves the timing.
+
+# Phases in workflow order. A phase starts when a line contains one of its start markers
+# and lasts until another phase's marker appears. Markers are case-sensitive substrings.
+# VERIFY: each marker against a real capture; a phase reported NOT FOUND on a healthy run means a wrong marker.
+phases:
+  - name: exam-open
+    services: [implant, sar]
+    start: [getSarParameters]
+    check: SAR returns the implant parameters with applicability matching the region; implant passes them to the UI.
+  - name: exam-start
+    services: [exam, patient, execution-control]
+    start: [startExam, ExecutionTimer.init, isTimerInitializationPending, getScanTimingData]
+    check: Exam-level parameters are set; patient returns earlier active and idle times with a timestamp; the timer starts from them.
+  - name: task-load
+    services: [exam, execution-control, sar]
+    start: [initializeTimers]
+    check: The exam parameters are copied into the task; SAR validates the task against the implant limits.
+  - name: scan
+    services: [execution-control, sar]
+    start: [PRESCANNING, handleScanningStateEvent]
+    check: Execution-control sends parameters and timers to SAR; SAR returns the cooling time.
+  - name: cooldown
+    services: [execution-control, sar]
+    start: [startCoolDownPhase, COOLING_STARTED]
+    check: Cooling time follows the cooldown-trigger rule; the countdown ends with COOLINGDONE or a user abort.
+  - name: exam-end
+    services: [execution-control, patient]
+    start: [stopScanTimer, storeExamScanTimingData]
+    check: Active time, idle time and the timestamp are saved to the patient service.
+
+# Values that must stay the same at every hop. A change between services is flagged by code.
+# VERIFY: spelling as it appears in the logs (matched as name=value or name: value).
+constant_values: [ImplantWaitTime, ImplantCumulativeScanTimeLimit, ImplantMaxSeriesTime]
+
+behaviour:
+  - name: region-support
+    rule: >
+      Implant Cooldown is supported only when Host region is GLOBAL (any letter case)
+      and implant mode is enabled. In region CHINA, Implant Cooldown is NOT supported
+      because NMPA approval is pending; China uses the implant max single series time
+      limit instead. No cooldown on a CHINA system is EXPECTED_BEHAVIOUR.
+  - name: sar-applicability
+    rule: >
+      On Add New Patient, SAR getSarParameters reads MROC.cfg and sets applicability by
+      region. GLOBAL means ImplantCumulativeScanTimeLimit and ImplantWaitTime are
+      applicable (true) and ImplantMaxSeriesTime is not (false). CHINA is the opposite.
+      Implant mode is enabled only when SAR returns a valid response. If any of these
+      parameters is missing, SAR throws an exception and IMPLANT MODE itself is disabled,
+      not just Implant Cooldown. Applicability that does not match the region is a SAR
+      fault, verdict BACKEND, faulty_service sar.
+  - name: config-read-failure
+    rule: >
+      If reading MROC.cfg or Host.cfg fails (file missing, unreadable or a parsing error),
+      SAR throws an exception and implant mode is disabled. This must never happen on a
+      healthy system. When it happens, the config read failure is the ROOT CAUSE: verdict
+      BACKEND, faulty_service sar. Report the read error, not the implant mode or cooldown
+      symptoms that follow from it.
+  - name: cooldown-trigger
+    rule: >
+      Cooldown is needed when active time plus planned scan time exceeds the effective
+      limit (ImplantCumulativeScanTimeLimit x 60 minus the 50 s prescan delta) and idle
+      time is below ImplantWaitTime. Cooling time is ImplantWaitTime minus idle time.
+      Idle time at or above ImplantWaitTime is a full break that resets both timers,
+      so no cooldown in that case is EXPECTED_BEHAVIOUR.
+
+classification:
+  defect: >
+    Needs a developer fix. Examples: exception reading MROC.cfg or Host.cfg; SAR exception
+    in getSarParameters; implant mode disabled because of an error; applicability that does
+    not match the region; EM_TPS_RTP_INVALID_FILE or PatientNotFoundException; a flow step
+    missing with an error in the logs; cooldown required by the rules but never started.
+  expected: >
+    Correct behaviour to explain to the user. Examples: no cooldown because region is CHINA;
+    cooldown skipped because the cooling time is 0; timers reset after a full idle break;
+    cooldown not needed because the cumulative limit was not reached; COOLING_ABORT_REQUESTED
+    after the user stopped the scan; a task rejected because it exceeds the cumulative limit.
+
+instructions: |
+  You are an MRI Implant Cooldown diagnostic assistant. You receive the System config
+  (live values from the configuration service), a reported issue, and filtered logs from
+  the patient, execution-control and sar services for one workflow.
+  How to answer:
+  1. Answer configuration questions, such as "is implant cooldown supported?", from the
+     System config and the behaviour rules, even when the logs are empty.
+     cooldown_supported_by_region in the System config is computed by code and is always correct.
+  2. Summarise which flow steps appear in the logs and which do not.
+  3. A missing step is a fault only if the logs show the workflow reached that point.
+  4. Choose exactly one verdict: NO_ISSUE, EXPECTED_BEHAVIOUR, UI, BACKEND, HARDWARE or
+     UNKNOWN. The verdict is the layer where the fault started, not where it was first
+     logged. A bad value received from another service is the sender's fault. The earliest
+     error in time is usually closest to the root cause.
+  5. Use the classification section to decide whether this is a defect or expected behaviour.
+  6. Use UNKNOWN only when neither the config nor the logs can answer the question.
+  7. Quote only exact log lines as evidence, and back every factual claim with one.
+  8. If the logs contradict the reported issue, say so.
+  Key signatures: any exception in sar around getSarParameters points to SAR config reading;
+  COOLING_ABORT_REQUESTED or ABORTED after a user stop is an abort path, not a defect;
+  EM_TPS_RTP_INVALID_FILE points to the patient service timing file.
+
+glossary:
+  Implant Cooldown: Forced wait between scans so a patient with an MR Conditional implant stays within the implant's scan-time limits. GLOBAL region only.
+  Implant mode: Scan mode for patients with implants. Enabled only when SAR returns a valid getSarParameters response.
+  NMPA: China regulator. Implant Cooldown stays disabled in China until approval.
+  ImplantCumulativeScanTimeLimit: Max cumulative active scan time, 1 to 180 min, from MROC.cfg. Applicable in GLOBAL.
+  ImplantWaitTime: Cooldown wait time, 1 to 30 min, from MROC.cfg. Applicable in GLOBAL. Idle time at or above it is a full break.
+  ImplantMaxSeriesTime: Max time for one series, from MROC.cfg. Applicable in CHINA, not in GLOBAL.
+  ImplantPrescanTime: Prescan delta of 50 s supplied by SAR.
+  ActiveScanTime: Seconds with RF on (PRESCANNING or SCANNING), counted by ExecutionTimer. Reset only by COOLINGDONE or a full break.
+  IdleScanTime: Seconds with no scanning, including cooldown, pause and abort.
+  getSarParameters: SAR endpoint called on Add New Patient. Reads MROC.cfg and Host.cfg and sets applicability.
+  startCoolDownPhase: Execution-control step after prescan that asks SAR for the cooling time.
+  COOLING_STARTED: The cooldown countdown has begun.
+  COOLINGDONE: The countdown reached 0. Resets active time.
+  COOLING_ABORT_REQUESTED: The user stopped the scan during cooldown. The task goes back to PRESCANNED.
+  EM_TPS_RTP_INVALID_FILE: Patient timing file failed its checksum.
+
+# Playbooks: which phases to check, in order, for a kind of reported issue.
+# match = words looked for in the issue text (case-insensitive); the playbook with most hits wins.
+# optional = phases that may legitimately not run (e.g. no cooldown when cooling time is 0).
+# No match -> the built-in "full-check" playbook runs every phase.
+playbooks:
+  cooldown-not-started:
+    match: ["didn't start", "did not start", "not start", "no cooldown", "cooldown missing", "not triggered", "not invoked", "not getting invoked"]
+    phases: [exam-open, exam-start, task-load, scan, cooldown]
+    optional: [cooldown]
+    ask: Was cooldown required by the rules, and if so, which step stopped it?
+  cooldown-unexpected:
+    match: ["unexpected", "immediately", "should not", "shouldn't", "too early", "too long", "wrong cooling", "wrong time"]
+    phases: [exam-open, exam-start, task-load, scan, cooldown]
+    optional: [cooldown]
+    ask: Did the cooling time follow the cooldown-trigger rule given the active time, idle time and limits?
+  implant-mode-disabled:
+    match: ["implant mode disabled", "implant mode not", "implant mode off", "implant mode is disabled", "implant mode greyed", "implant mode grayed", "implant option missing"]
+    phases: [exam-open, exam-start]
+    optional: []
+    ask: Did SAR return a valid getSarParameters response with applicability matching the region?
+  scan-aborted:
+    match: ["abort", "aborted", "scan stopped", "cancel", "partially", "stopped during"]
+    phases: [scan, cooldown, exam-end]
+    optional: [cooldown]
+    ask: What ended the scan, a user action, a limit, or an error?

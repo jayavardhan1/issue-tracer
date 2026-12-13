@@ -1,0 +1,4 @@
+ollama
+pyyaml
+pydantic
+paramiko

@@ -1,0 +1,15 @@
+# Machine-wide settings, shared by every feature file.
+host: <target-host-ip>          # e.g. the MRI test system's IP
+user: <ssh-user>                # e.g. sdc
+log_path: /var/log/gehc/{service}/{service}.log
+eureka: http://localhost:8761/eureka
+config_service: configuration-v1
+ssh_key: ~/.ssh/id_ed25519
+
+# Mask patient identifiers before anything is saved, printed or sent to the model.
+# VERIFY: write these to match how identifiers really appear in your logs.
+mask_patterns: []
+#  - name: PATIENT_ID
+#    regex: 'patientId=\w+'
+#  - name: NAME
+#    regex: 'patientName="[^"]*"'
