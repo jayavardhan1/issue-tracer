@@ -53,6 +53,10 @@ python main.py --replay <capture-id>               re-analyse a saved capture, n
 python main.py --replay <id> --mode phased --playbook cooldown-not-started
 python main.py --mode phased --whole-workflow        # you started capturing before the first step:
                                                     # a missing early step then counts as skipped
+python main.py --mode phased --stop-at-first-fault   # end the walk at the first phase judged wrong
+                                                    # (default: every phase of the playbook is checked)
+python validate.py features/<f>.yaml --capture <id>  # tune a YAML on a healthy capture: shows how often each
+                                                    # start marker appears, and the ERROR lines to add to 'exclude'
 python chat.py                                     list saved captures
 python chat.py <capture-id>                        chat about one capture
 python -m pytest -q                                run the test suite (fake model, no Ollama needed)

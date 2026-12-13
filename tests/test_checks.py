@@ -7,7 +7,7 @@ ALL = ["exam-open", "exam-start", "task-load", "scan", "cooldown", "exam-end"]
 def test_stops_at_first_failure(cfg, raw, fake_chat):
     chat = fake_chat({"scan": {"correct": "NO", "anomaly": "timer thread crashed",
                                "evidence": ["2026-12-13/10:03:05.000 ERROR NullPointerException in startTimerThread"]}})
-    findings = run_checks(cfg, build_phases(raw, cfg), ALL, {}, "issue", "ask", chat=chat)
+    findings = run_checks(cfg, build_phases(raw, cfg), ALL, {}, "issue", "ask", chat=chat, stop_at_first_fault=True)
     assert [f.phase for f in findings] == ["exam-open", "exam-start", "task-load", "scan"]
     assert findings[-1].correct == "NO" and findings[-1].evidence    # real evidence kept
 
@@ -30,7 +30,7 @@ def test_model_failure_becomes_unclear_and_continues(cfg, raw, fake_chat):
 def test_missing_required_phase_with_later_phase_is_no_and_stops(cfg, raw, fake_chat):
     raw["execution-control"] = [l for l in raw["execution-control"] if "initializeTimers" not in l]
     chat = fake_chat()
-    findings = run_checks(cfg, build_phases(raw, cfg), ALL, {}, "", "", chat=chat)
+    findings = run_checks(cfg, build_phases(raw, cfg), ALL, {}, "", "", chat=chat, stop_at_first_fault=True)
     assert findings[-1].phase == "task-load"
     assert findings[-1].happened is False and findings[-1].correct == "NO"
     assert "task-load" not in chat.calls                     # no model call for a missing phase

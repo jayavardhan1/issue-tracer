@@ -28,7 +28,7 @@ def test_replay_phased_end_to_end(tmp_path, monkeypatch, raw, fake_chat):
                  "confidence": "HIGH", "user_message": "Defect in execution-control timer thread."})
     monkeypatch.setattr(main, "make_chat", lambda: chat)
 
-    result = main.main(["--replay", cid, "--mode", "phased", "--feature", FEATURE])
+    result = main.main(["--replay", cid, "--mode", "phased", "--feature", FEATURE, "--stop-at-first-fault"])
 
     assert result.verdict == "BACKEND" and result.confidence == "HIGH" and result.evidence == [npe]
     assert chat.calls.count("PhaseFinding") == 4 and chat.calls[-1] == "Verdict"   # stopped at scan

@@ -35,6 +35,8 @@ def parse_args(argv=None):
     p.add_argument("--replay", metavar="CAPTURE_ID", help="analyse a saved capture instead of the live system")
     p.add_argument("--issue", help="issue text (replay: overrides the saved one; live: skips the prompt)")
     p.add_argument("--playbook", help="force a playbook in phased mode (or 'full-check')")
+    p.add_argument("--stop-at-first-fault", action="store_true",
+                   help="phased mode: stop at the first phase judged wrong (faster; default checks every phase)")
     p.add_argument("--whole-workflow", action="store_true",
                    help="phased mode: the capture covers the workflow from its first step, "
                         "so a missing early step counts as skipped")
@@ -131,7 +133,8 @@ def run_oneshot(cfg, raw, issue, config_values, facts, chat):
         return None, []
 
 
-def run_phased(cfg, report, issue, config_values, facts, chat, playbook=None, whole_workflow=False):
+def run_phased(cfg, report, issue, config_values, facts, chat, playbook=None, whole_workflow=False,
+               stop_at_first_fault=False):
     try:
         name, phases, ask, optional = pick_playbook(cfg, issue, override=playbook)
     except ValueError as e:                        # unknown --playbook: clear message, no traceback
@@ -145,7 +148,7 @@ def run_phased(cfg, report, issue, config_values, facts, chat, playbook=None, wh
     model = cfg.get("model", "gemma4")
     findings = run_checks(cfg, report, phases, config_values, issue, ask,
                           optional=optional, chat=chat, model=model, on_finding=show,
-                          whole_workflow=whole_workflow)
+                          whole_workflow=whole_workflow, stop_at_first_fault=stop_at_first_fault)
     print("Synthesising...")
     return synthesize(cfg, findings, facts, config_values, issue, chat=chat, model=model), findings
 
@@ -176,7 +179,7 @@ def main(argv=None):
     chat = make_chat()
     if args.mode == "phased":
         result, findings = run_phased(cfg, report, issue, config_values, facts, chat, args.playbook,
-                                      args.whole_workflow)
+                                      args.whole_workflow, args.stop_at_first_fault)
     else:
         result, findings = run_oneshot(cfg, raw, issue, config_values, facts, chat)
     if result is None:

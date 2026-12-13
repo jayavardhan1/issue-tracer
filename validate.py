@@ -9,6 +9,7 @@ import os
 import yaml
 
 from core.filter import filter_lines
+from core.inspect_capture import distinct_errors, marker_hits
 from core.phases import build_phases, format_facts
 from core.schema import validate_config
 from core.store import load_capture
@@ -36,5 +37,22 @@ if args.capture:
         print(f"  {svc}: {len(raw.get(svc, []))} raw -> {len(kept.get(svc, []))} kept")
     print("\n" + format_facts(build_phases(raw, cfg)))
     print("\nOn a healthy run, every phase should say YES. NOT FOUND means a wrong marker or service name.")
+
+    print("\nStart markers in this capture (lines containing the marker):")
+    for phase, marker, service, count, first in marker_hits(raw, cfg):
+        print(f"  {phase:<11} {service:<18} {count:>4}  \"{marker}\"")
+        if first:
+            print(f"              first: {first}")
+    print("  0 lines = the text is not in the log. Many lines = the phase count will be high;")
+    print("  pick a marker that is logged once per step.")
+
+    rows = distinct_errors(raw, cfg)
+    print(f"\nError lines not covered by 'exclude' ({len(rows)} kinds):")
+    for service, count, piece, example in rows:
+        print(f"  {count:>4}x {service}: {example}")
+        print(f"        exclude piece: \"{piece}\"")
+    if rows:
+        print("  If this capture was a healthy run, these are background noise: add each piece you")
+        print("  know is harmless to 'exclude'. Leave out any that could be a real fault for this feature.")
 
 raise SystemExit(1 if errors else 0)

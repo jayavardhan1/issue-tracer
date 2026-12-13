@@ -12,6 +12,9 @@ _STAMPS = [
     re.compile(r"^\[(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:[.,](\d{1,6}))?"), # [2026-12-06 00:06:24.670]
 ]
 
+# A line that begins like a date or time. If such a line has no known stamp, its format is unsupported.
+_LOOKS_STAMPED = re.compile(r"^\[?\d{1,4}[-/.:]\d{1,2}[-/.:]")
+
 LEVEL_ERROR = re.compile(r"\b(ERROR|FATAL|SEVERE)\b")
 LEVEL_WARN = re.compile(r"\bWARN(ING)?\b")
 EXCEPTION = re.compile(r"\b[\w.$]+(Exception|Error)\b(:|\s+at\b|$)")
@@ -46,22 +49,24 @@ def is_warn(line):
 def merge_services(lines_by_service):
     """One chronological list of (stamp, service, line).
 
-    Lines without a stamp (stack traces, wrapped lines) borrow the previous line's stamp,
-    so they stay next to the line they belong to. Returns (events, unstamped_ratio_by_service).
+    Lines without a stamp (stack traces, wrapped lines, multi-line payloads) borrow the previous
+    line's stamp, so they stay next to the line they belong to. That is normal and not counted.
+    Returns (events, unknown_format_ratio_by_service): the share of lines that begin like a
+    timestamp but in a format this file does not know, or 1.0 when no line of a service has a stamp.
     """
     events, ratios = [], {}
     for service, lines in lines_by_service.items():
-        last, missing, total = "0000-00-00 00:00:00.000", 0, 0
+        last, missing, total, stamped = "0000-00-00 00:00:00.000", 0, 0, 0
         for line in lines:
             if not line.strip() or line.startswith("---"):
                 continue
             total += 1
             stamp = parse_stamp(line)
             if stamp:
-                last = stamp
-            else:
+                last, stamped = stamp, stamped + 1
+            elif _LOOKS_STAMPED.match(line):
                 missing += 1
             events.append((last, service, line.rstrip()))
-        ratios[service] = (missing / total) if total else 0.0
+        ratios[service] = 0.0 if not total else 1.0 if not stamped else missing / total
     events.sort(key=lambda e: e[0])          # stable: continuation lines keep their order
     return events, ratios

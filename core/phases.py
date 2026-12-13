@@ -137,7 +137,7 @@ def build_phases(raw_lines_by_service, cfg, max_lines_per_phase=60):
     value_issues = [f"{n} changed across hops: " + ", ".join(f"{v} ({w})" for v, w in vals.items())
                     for n, vals in seen_values.items() if len(vals) > 1]
 
-    stamp_warnings = [f"{svc}: {r:.0%} of lines have no recognised timestamp, so their order may be wrong"
+    stamp_warnings = [f"{svc}: {r:.0%} of lines have a timestamp format the tool does not know, so their order may be wrong"
                       for svc, r in ratios.items() if r > 0.2]
 
     return PhaseReport(phases, first_error, order_warnings, value_issues, unphased, stamp_warnings, pre_errors)

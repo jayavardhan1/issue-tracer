@@ -4,7 +4,8 @@ Each call sees only one phase's lines and rules, so even a small local model can
 Code then overrides anything that contradicts the facts it found itself.
 
 Where a fault can sit, and what happens:
-- inside a phase (also the first one): the model judges it; a NO with real evidence stops the walk.
+- inside a phase (also the first one): the model judges it; a NO needs real evidence. Every phase of
+  the playbook is still checked, because real logs carry routine ERROR lines and an early NO can be noise.
 - before the first step's marker: code adds a "before-first-step" finding holding those errors.
 - between two phases: the lines belong to the phase that was running, and code makes sure the
   first error of the capture always reaches that phase's finding as evidence.
@@ -36,8 +37,10 @@ PHASE_RULES = (
     "- Ignore any verdict format mentioned above. Here you judge ONE phase only.\n"
     "- correct = YES if this phase behaved as its check describes, NO if it clearly did not, "
     "UNCLEAR if the lines are not enough to tell.\n"
-    "- The phase lines run until the next phase starts, so they can include lines from other "
-    "services. An error there still makes this phase NO, unless the behaviour rules say it is expected.\n"
+    "- The phase lines run until the next phase starts, so they can include lines from other services.\n"
+    "- Judge the phase by its check. An ERROR line makes it NO only when the error is about this "
+    "feature or about what the check describes. Mention other errors in anomaly, but do not let them "
+    "decide, and never call the phase NO only because some unrelated ERROR line exists.\n"
     "- anomaly: one or two sentences on what went wrong, or an empty string if nothing did.\n"
     "- evidence: exact log lines copied from the phase lines below, at most 4. NO needs at least one.\n"
     "- The code facts (whether the phase ran, how often, when, errors, changed values) are always "
@@ -136,14 +139,16 @@ def _with_error_phase(playbook_phases, report, order, phases):
 
 
 def run_checks(cfg, report, playbook_phases, config_values, issue, ask,
-               optional=(), chat=None, model="gemma4", on_finding=None, whole_workflow=False):
-    """Walk the playbook's phases in order and stop at the first clear failure.
+               optional=(), chat=None, model="gemma4", on_finding=None, whole_workflow=False,
+               stop_at_first_fault=False):
+    """Walk the playbook's phases in order. Every phase is checked, so the phase that decides the
+    reported issue is always looked at. With stop_at_first_fault=True the walk ends at the first NO.
 
     Phases that did not run get no model call:
     - optional phase missing: fine on its own (e.g. cooling time 0); synthesis decides.
     - phase earlier than the first phase that ran: outside the capture window -> UNCLEAR.
       With whole_workflow=True (the capture covers the workflow from its first step) -> skipped, NO.
-    - required phase missing while a LATER workflow phase ran: it was skipped -> NO, stop.
+    - required phase missing while a LATER workflow phase ran: it was skipped -> NO.
     - required phase missing and nothing later ran: the workflow stopped earlier -> UNCLEAR.
     """
     phase_cfgs = {p["name"]: p for p in (cfg.get("phases") or [])}
@@ -205,6 +210,6 @@ def run_checks(cfg, report, playbook_phases, config_values, issue, ask,
                             chat=chat, model=model, report=report)
 
         add(f)
-        if f.correct == "NO":                         # first clear failure: stop investigating
+        if f.correct == "NO" and stop_at_first_fault:
             break
     return findings

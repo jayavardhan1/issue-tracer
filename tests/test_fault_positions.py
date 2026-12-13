@@ -1,6 +1,8 @@
 """Where can a fault sit? In the first phase, before it, between two phases, in a phase the
 playbook skips, or nowhere visible (the workflow just stops). Each case must reach the verdict."""
 from core.checks import PRE_PHASE, run_checks
+from core.inspect_capture import distinct_errors, marker_hits
+from core.logtime import merge_services
 from core.phases import build_phases, format_facts
 from core.router import pick_playbook
 from core.synthesize import synthesize
@@ -21,7 +23,7 @@ def test_error_in_first_phase_stops_there_with_one_model_call(cfg, raw, fake_cha
     raw["sar"].insert(1, CFG_ERR)
     chat = fake_chat({"exam-open": {"correct": "NO", "anomaly": "MROC.cfg unreadable", "evidence": [CFG_ERR]}})
     report = build_phases(raw, cfg)
-    findings = run_checks(cfg, report, ALL, {}, "implant mode disabled", "", chat=chat)
+    findings = run_checks(cfg, report, ALL, {}, "implant mode disabled", "", chat=chat, stop_at_first_fault=True)
     assert [f.phase for f in findings] == ["exam-open"]
     assert findings[0].correct == "NO" and findings[0].evidence == [CFG_ERR]
     assert chat.calls == ["PhaseFinding"]                    # later phases cost nothing
@@ -116,7 +118,8 @@ def test_whole_workflow_flag_turns_a_missing_first_step_into_skipped(cfg, raw, f
     report = build_phases(raw, cfg)
     default = run_checks(cfg, report, ALL, {}, "", "", chat=fake_chat())
     assert default[0].correct == "UNCLEAR" and "never ran" in default[0].anomaly
-    strict = run_checks(cfg, report, ALL, {}, "", "", chat=fake_chat(), whole_workflow=True)
+    strict = run_checks(cfg, report, ALL, {}, "", "", chat=fake_chat(), whole_workflow=True,
+                        stop_at_first_fault=True)
     assert [f.phase for f in strict] == ["exam-open"] and strict[0].correct == "NO"
 
 
@@ -170,3 +173,44 @@ def test_phase_with_one_service_and_one_marker_still_collects_other_services(cfg
 def test_few_phases_found_adds_a_marker_warning(cfg, raw):
     raw = {"implant": raw["implant"], "sar": raw["sar"][:1]}
     assert "Marker warning: only 1 of 6" in format_facts(build_phases(raw, cfg))
+
+
+# Lines in the shape of the real system logs (thread, service id, logger, " - ", message).
+REAL = "2026-12-13/13:36:{:02d}.241 [http-nio-127.0.0.1-auto-1-exec-4][exam-v1:fdb85923171b8340:3825bc89] {} c.g.m.Util - {}"
+NOISE = REAL.format(2, "ERROR", "Parameter dataType not present ImplantDeviceInfo,ImplantDeviceArrayParameter")
+
+
+def test_early_no_does_not_hide_the_deciding_phase(cfg, raw, fake_chat):
+    """A routine ERROR makes an early phase NO; the scan phase must still be checked."""
+    chat = fake_chat({"exam-start": {"correct": "NO", "anomaly": "errors at start",
+                                     "evidence": ["2026-12-13/10:01:00.000 INFO startExam examParameters set"]}})
+    findings = run_checks(cfg, build_phases(clean(raw), cfg), ALL, {}, "cooldown did not start", "", chat=chat)
+    assert [f.phase for f in findings] == ALL and findings[1].correct == "NO"
+
+
+def test_continuation_lines_do_not_raise_a_timestamp_warning():
+    lines = [REAL.format(1, "INFO", "status {")] + ['  "field": 1,'] * 40 + ["}"]
+    _, ratios = merge_services({"execution-control": lines})
+    assert ratios["execution-control"] == 0.0
+
+
+def test_unknown_timestamp_format_is_still_reported():
+    _, ratios = merge_services({"exam": ["13.12.2026 13:36:02 INFO a", "13.12.2026 13:36:03 INFO b"]})
+    assert ratios["exam"] == 1.0
+
+
+def test_marker_hits_counts_lines_per_marker_and_service(cfg, raw):
+    rows = {(phase, marker, svc): count for phase, marker, svc, count, _ in marker_hits(clean(raw), cfg)}
+    assert rows[("exam-open", "getSarParameters", "implant")] == 1
+    assert rows[("scan", "PRESCANNING", "execution-control")] == 2
+    assert rows[("cooldown", "COOLING_STARTED", "execution-control")] == 0
+
+
+def test_distinct_errors_groups_noise_and_suggests_an_exclude_piece(cfg):
+    raw = {"exam": [NOISE, NOISE.replace(":02.", ":05."), REAL.format(3, "INFO", "fine")],
+           "sar": [REAL.format(10, "ERROR", "Fetching of parameter from Configuration service failed 404 null")]}
+    rows = distinct_errors(raw, cfg)
+    assert rows[0][:3] == ("exam", 2, "Parameter dataType not present")
+    assert rows[1][2] == "Fetching of parameter from Configuration"
+    cfg["exclude"].append("Parameter dataType not present")
+    assert [r[0] for r in distinct_errors(raw, cfg)] == ["sar"]
