@@ -89,6 +89,11 @@ def synthesize(cfg, findings, facts, config_values, issue, chat=None, model="gem
     if (verdict.is_defect or verdict.verdict in ("UI", "BACKEND", "HARDWARE")) and not kept:
         verdict.confidence = "LOW"
 
+    # Guardrail 2b: no phase was clearly judged wrong, so a fault verdict cannot be a confident one.
+    is_fault = verdict.is_defect or verdict.verdict in ("UI", "BACKEND", "HARDWARE")
+    if is_fault and verdict.confidence == "HIGH" and not any(f.correct == "NO" for f in findings):
+        verdict.confidence = "MEDIUM"
+
     # Guardrail 3: faulty_service must be a configured service.
     check_faulty_service(verdict, list(cfg.get("services") or {}))
 

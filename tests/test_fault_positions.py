@@ -55,7 +55,8 @@ def test_pre_step_error_can_be_quoted_in_the_verdict(cfg, raw, fake_chat):
     chat = fake_chat(verdict=verdict)
     findings = run_checks(cfg, report, ALL, {}, "", "", chat=chat)
     result = synthesize(cfg, findings, format_facts(report), {}, "", chat=chat)
-    assert result.evidence == [line] and result.confidence == "HIGH"
+    assert result.evidence == [line]
+    assert result.confidence == "MEDIUM"          # no phase was judged NO, so never HIGH
 
 
 def test_error_between_two_phases_reaches_the_running_phase(cfg, raw, fake_chat):
@@ -138,3 +139,34 @@ def test_empty_capture_gives_one_clear_finding_and_no_model_call(cfg, fake_chat)
     findings = run_checks(cfg, build_phases({"sar": [], "patient": []}, cfg), ALL, {}, "", "", chat=chat)
     assert len(findings) == 1 and "No workflow step" in findings[0].anomaly
     assert chat.calls == []
+
+
+def test_excluded_harmless_line_is_never_the_first_error(cfg, raw):
+    raw = clean(raw)
+    raw["sar"].insert(0, "2026-12-13/09:59:58.000 ERROR CoilService: No resource found to be deleted")
+    report = build_phases(raw, cfg)
+    assert report.first_error is None and report.pre_errors == []
+
+
+def test_entry_and_exit_logs_of_one_call_count_as_one_start(cfg, raw):
+    raw = clean(raw)
+    raw["sar"] = ["2026-12-13/10:00:00.200 INFO Enter getSarParameters",
+                  "2026-12-13/10:00:00.210 INFO Exit getSarParameters"] + raw["sar"][1:]
+    assert build_phases(raw, cfg).phases[0].count == 1
+
+
+def test_phase_with_one_service_and_one_marker_still_collects_other_services(cfg, raw):
+    raw = clean(raw)
+    for p in cfg["phases"]:
+        if p["name"] == "exam-start":
+            p["services"], p["start"] = ["exam"], ["startExam"]
+    report = build_phases(raw, cfg)
+    exam_start = report.phases[1]
+    assert exam_start.count == 1
+    assert {svc for svc, _ in exam_start.lines} == {"exam", "patient", "execution-control"}
+    assert all(p.count for p in report.phases)               # the rest of the workflow is unaffected
+
+
+def test_few_phases_found_adds_a_marker_warning(cfg, raw):
+    raw = {"implant": raw["implant"], "sar": raw["sar"][:1]}
+    assert "Marker warning: only 1 of 6" in format_facts(build_phases(raw, cfg))

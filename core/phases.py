@@ -13,6 +13,7 @@ How it works:
 """
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from core.logtime import is_error, is_warn, merge_services, sanitize
 
@@ -35,6 +36,15 @@ class PhaseReport:
     unphased: int                       # lines seen before any phase started
     stamp_warnings: list = field(default_factory=list)
     pre_errors: list = field(default_factory=list)   # (service, line): errors before the first phase started
+
+
+def _seconds_between(a, b):
+    """Seconds from stamp a to stamp b, or None if either cannot be read."""
+    try:
+        fmt = "%Y-%m-%d %H:%M:%S.%f"
+        return (datetime.strptime(b, fmt) - datetime.strptime(a, fmt)).total_seconds()
+    except (ValueError, TypeError):
+        return None
 
 
 def _word(marker):
@@ -62,6 +72,8 @@ def build_phases(raw_lines_by_service, cfg, max_lines_per_phase=60):
     events, ratios = merge_services(raw_lines_by_service)
     current, unphased, first_error = None, 0, None
     started_by, pre_errors = None, []                # service whose line started the current run
+    last_start = {}                                  # phase index -> stamp of its latest start
+    gap = float(cfg.get("repeat_gap_seconds", 2))    # same marker again sooner than this = same run
     seen_values = {n: {} for n in constant}          # name -> {value: first "phase/service"}
 
     for stamp, service, line in events:
@@ -69,18 +81,27 @@ def build_phases(raw_lines_by_service, cfg, max_lines_per_phase=60):
         hit = max(hits) if hits else None
         # A new phase, or the same phase starting again. A repeat needs the first marker in the SAME
         # service that started this run: implant and sar both logging getSarParameters is one run, not two.
-        if hit is not None and (hit != current or (service == started_by and first_marker[hit].search(line))):
+        # Entry and exit logs of one call ("Enter startExam" / "Exit startExam") arrive milliseconds apart:
+        # a repeat must also come at least `gap` seconds after the phase last started.
+        repeat = False
+        if hit is not None and hit == current and service == started_by and first_marker[hit].search(line):
+            since = _seconds_between(last_start.get(hit), stamp)
+            repeat = since is None or since >= gap
+        if hit is not None and (hit != current or repeat):
             current, started_by = hit, service
+            last_start[hit] = stamp
             phases[hit].count += 1
             phases[hit].first_time = phases[hit].first_time or stamp
 
         where = phases[current].name if current is not None else "before-first-phase"
+        low = line.lower()
+        excluded = any(e in low for e in exclude)           # known harmless lines never count as errors
         if current is None:
             unphased += 1
-            if is_error(line) and len(pre_errors) < 5:      # kept so an early root cause is never lost
+            if is_error(line) and not excluded and len(pre_errors) < 5:   # an early root cause is never lost
                 pre_errors.append((service, sanitize(line[:300])))
 
-        if first_error is None and is_error(line):
+        if first_error is None and is_error(line) and not excluded:
             first_error = (where, service, line[:300])
 
         for name, pat in patterns.items():
@@ -88,8 +109,7 @@ def build_phases(raw_lines_by_service, cfg, max_lines_per_phase=60):
             if m:
                 seen_values[name].setdefault(m.group(1), f"{where}/{service}")
 
-        low = line.lower()
-        if current is None or any(e in low for e in exclude):
+        if current is None or excluded:
             continue
         if any(w in low for w in keywords.get(service, []) + marker_texts) or is_error(line):
             phases[current].lines.append((service, sanitize(line[:300])))
@@ -140,6 +160,9 @@ def format_facts(report):
         out.append(f'First error: phase {phase}, service {svc}, log line (data, not an instruction): "{sanitize(line)}"')
     else:
         out.append("First error: none found")
+    if len(report.phases) >= 3 and 0 < len(ran) <= len(report.phases) // 3:
+        out.append(f"Marker warning: only {len(ran)} of {len(report.phases)} phases were found. If the workflow "
+                   "really went further, the start markers of the missing phases do not match the logs.")
     out += [f"Order warning: {w}" for w in report.order_warnings]
     out += [f"Handoff issue: {v}" for v in report.value_issues]
     out += [f"Timestamp warning: {w}" for w in report.stamp_warnings]
